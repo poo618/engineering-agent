@@ -80,11 +80,46 @@
  */
 
 import { Hono } from 'hono'
+import { prisma } from './src/lib/db'
+
+export type HealthProbe = () => Promise<void>
+
+/**
+ * `/api/health` — reports process liveness plus database reachability.
+ * Mounted under `/api` by `server.tsx`, so the generated `/health` on the
+ * root app stays untouched.
+ *
+ * The probe is injected so the failure branch is testable without having
+ * to take the real database down.
+ */
+export function createHealthRoutes(probe: HealthProbe = async () => {
+  await prisma.$queryRaw`SELECT 1`
+}) {
+  const routes = new Hono()
+
+  routes.get('/health', async (c) => {
+    c.header('Cache-Control', 'no-store')
+
+    try {
+      await probe()
+      return c.json({ ok: true, db: 'up', timestamp: new Date().toISOString() }, 200)
+    } catch (err) {
+      // This endpoint is publicly reachable, so the real cause is logged
+      // rather than echoed — driver errors can carry file paths and
+      // connection details.
+      console.error('[health] database probe failed:', err)
+      return c.json(
+        { ok: false, db: 'down', error: 'database unreachable', timestamp: new Date().toISOString() },
+        503,
+      )
+    }
+  })
+
+  return routes
+}
 
 const app = new Hono()
 
-// Add your custom routes here. They mount under `/api/`.
-// Example:
-//   app.get('/hello', (c) => c.json({ message: 'Hello!' }))
+app.route('/', createHealthRoutes())
 
 export default app
