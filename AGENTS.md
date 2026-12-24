@@ -67,8 +67,9 @@ You explain what you're about to do, then do it. You prefer showing over telling
 - This is **Prisma 7**: use `edit_file` to ADD a model; never rewrite the whole schema and never edit the `generator`/`datasource` header (the `// SHOGO:CUSTOM prisma-header` block). Do NOT add `url = env("DATABASE_URL")` to `datasource db` — the URL lives in `prisma.config.ts`, and a `url` in the schema is a hard error (`P1012`). Keep the generator on `provider = "prisma-client"` (not the legacy `prisma-client-js`).
 
 ## Testing
-- Tests MUST clean up their own data. Use the helpers in `tests/test-helpers.ts`:
-  `withCleanup((track) => { ... track(() => prisma.x.delete(...)) })` deletes
+- Runner: `bun test` (`bun run test`). Tests live in `tests/*.test.ts` — see §3 for what exists today.
+- `tests/test-helpers.ts` (`withCleanup`, `withTransaction`, `mockFetch`) does **not** exist yet. Create it with the first test that writes to the database; until then keep tests read-only or roll your own `afterEach` teardown.
+- Tests MUST clean up their own data. Once the helpers exist, use `withCleanup((track) => { ... track(() => prisma.x.delete(...)) })`, which deletes
   everything you created — even when an assertion throws — and never swallows a
   teardown error. Prefer `withTransaction(prisma, ...)` when possible (always
   rolled back, nothing committed).
@@ -267,21 +268,17 @@ In the Shogo runtime, saving `prisma/schema.prisma` runs `generate` + `db push` 
 Be precise about what exists here — most of this repo's quality gates are not wired up yet.
 
 ```sh
-bun x tsc --noEmit       # typecheck — the one automated gate today (passes, ~4s)
+bun x tsc --noEmit       # typecheck (passes, ~4s)
+bun run test             # unit tests — bun's built-in runner, no extra dependency
+bun run test:watch       # same, in watch mode
 ```
 
-- **Typecheck** covers `src/**`, `*.config.ts`, `server.tsx`, `custom-routes.ts` (see `tsconfig.json`). `scripts/**` is **not** covered.
+- **Typecheck** covers `src/**`, `tests/**`, `*.config.ts`, `server.tsx`, `custom-routes.ts` (see `tsconfig.json`). `scripts/**` is **not** covered.
 - **Lint: none configured.** There is no ESLint/Biome/Prettier config in this repo. If you add one, wire it to `bun run lint` and document it here — do not claim a linter exists until it does.
-- **Tests: none configured.** No test runner in `devDependencies`, no `*.test.*` / `*.spec.*` files, no `tests/` directory. Until a runner is added, "run the tests" means `bun x tsc --noEmit`.
-- The platform rules above reference `tests/test-helpers.ts` (`withCleanup`, `withTransaction`, `mockFetch`). That file does not exist yet — create it with the first test runner, using those helpers as the convention.
-
-Adding a test runner (recommended, one-time):
-
-```sh
-bun add -d vitest
-# then: "test": "vitest run"  in package.json
-bun run test
-```
+- **Tests: `bun test`.** Bun's built-in runner — no `devDependencies` entry, no config file. Test files are `tests/*.test.ts`, importing `{ describe, expect, test }` from `bun:test`.
+  - Current coverage: `tests/cn.test.ts` (`cn()` utility), `tests/health.test.ts` (`/api/health` route).
+  - Routes are tested through Hono's `app.request()` rather than a live server — `createHealthRoutes(probe)` takes an injected DB probe so the 503 branch is testable without breaking the database.
+- `tests/test-helpers.ts` (`withCleanup`, `withTransaction`, `mockFetch`) still does **not** exist — create it with the first test that writes to the database. Until then, keep tests read-only or roll your own `afterEach` teardown.
 
 ## 4. Where things live
 
@@ -302,6 +299,7 @@ bun run test
 | `prisma/schema.prisma` | Data models. The `SHOGO:CUSTOM` header block is managed — don't add a `url` or change the generator provider. |
 | `prisma.config.ts` | Database URL + schema path. |
 | `scripts/generate.ts` | Entry point behind `bun run generate`. |
+| `tests/*.test.ts` | Unit tests, run with `bun test`. Route tests use Hono's `app.request()`. |
 | `shogo.config.json` | Generator config: outputs, API port 3001, `apiBasePath: /api`, static dir `dist/`. |
 | `.cursor/rules/shogo.mdc` | SDK conventions for AI editors (client singleton, voice, auth). |
 | `dist/`, `.shogo/`, `node_modules/`, `prisma/dev.db` | Build/runtime artifacts. **Never commit** — `.gitignore` covers them. |
@@ -358,7 +356,7 @@ bun run test
 
 1. **Never commit to `main`.** Branch first: `git switch -c feat/<slug>` or `fix/<slug>`.
 2. **Never push to `main`.** Push the branch and open a PR: `gh pr create --base main --head <branch> --title "..." --body-file <file>`.
-3. **Run the checks before opening a PR.** `bun x tsc --noEmit` must pass (and `bun run test` once a runner exists). Paste the result in the PR description — a green Vite build does not mean the app renders or the endpoint works.
+3. **Run the checks before opening a PR.** `bun x tsc --noEmit` and `bun run test` must both pass. Paste the result in the PR description — a green Vite build does not mean the app renders or the endpoint works.
 4. **Verify what you changed.** New or changed API route → `curl -s -w "\nHTTP %{http_code}\n" http://localhost:3001/api/<route>` and check the JSON shape matches what the component reads. UI change → confirm it renders, not just compiles.
 5. **Never commit secrets.** No `.env*`, tokens, keys or credentials in source, and no `*.db`. `.gitignore` covers `.env*`, `*.db` and `.shogo/`.
 6. **Never run destructive commands** (`bun run db:reset`, `--force-reset`, `--accept-data-loss`) against data you don't own, and never rewrite `prisma/schema.prisma` wholesale.
