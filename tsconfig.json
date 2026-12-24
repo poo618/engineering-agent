@@ -30,6 +30,7 @@
     "*.config.ts",
     "server.tsx",
     "custom-routes.ts",
+    "scripts/check-guardrails.ts",
     "tests/**/*",
     "server/**/*"
   ],
