@@ -28,3 +28,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local SQLite database — data lives with the environment, not the repo
+*.db
+*.db-shm
+*.db-wal
+
+# Shogo runtime state (logs, build cache, pids)
+.shogo/

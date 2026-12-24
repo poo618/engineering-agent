@@ -201,3 +201,165 @@ async function onSend() {
 - `server.tsx` must mount `createVoiceHandlers()` from `@shogo-ai/sdk/voice/server` under `/api/voice/*`. In pod mode it auto-detects `RUNTIME_AUTH_SECRET` + `PROJECT_ID` and proxies to the Shogo API; in standalone/dev it falls back to BYO ElevenLabs.
 - Do NOT add custom auth middleware in front of `/api/voice/*` unless the app needs to gate voice behind its own session. The pod is already the capability boundary; any request that reaches the pod is trusted to act on the project.
 - Every ElevenLabs media op (TTS, voice changer / `speech-to-speech`, sound effects, Scribe transcription, music, voice and model listings) is one row in `VOICE_OPS` and is served by **one** route file — mount `app/api/voice/op/[opId]+api.ts` with `export { GET, POST } from '@shogo-ai/sdk/voice/route/op'` (or call `handlers.op(req, opId)`). Do not hand-write a route per endpoint, and do not call ElevenLabs directly from pod code: the op registry already decides the path, the transport, the body limit and who pays.
+
+---
+
+# Repository Guide
+
+Contributor guide for this repository — the **Engineering Agent** app. The sections above are the agent's identity and platform rules; this half is how the code actually works and how to change it.
+
+It is a single Vite + React app with its own backend in the same folder:
+
+- **Frontend** — React 19, TypeScript, Tailwind CSS v4, shadcn/ui (style `new-york`), lucide-react icons, Vite 7.
+- **Backend** — Hono on Bun, Prisma 7 with SQLite (`@prisma/adapter-libsql`), served from `server.tsx` at `/api/*`.
+- **Generated surface** — Prisma models become CRUD routes, types, hooks and an API client via `shogo generate`.
+
+`src/App.tsx` is still the starter screen, so most of the app is yet to be written; the structure below is the contract to build inside.
+
+## 1. Install, run, build
+
+**Package manager is Bun** (verified: `bun 1.4.4`). The only lockfile is `bun.lock` — do not introduce npm/yarn/pnpm or a second lockfile.
+
+```sh
+bun install
+```
+
+**Run the whole stack** (client + API together):
+
+```sh
+bun run dev:full        # concurrently runs dev:server + dev:client
+```
+
+| What | Command | Where it listens |
+|---|---|---|
+| Client (Vite) | `bun run dev` | http://localhost:3000 |
+| API (Hono, watch) | `bun run dev:server` | http://localhost:3001 |
+| Health check | — | http://localhost:3001/health |
+
+Vite proxies `/api` → `http://localhost:3001` (`vite.config.ts`), so client code always calls `/api/...` — never an absolute `http://localhost:3001` URL.
+
+**Build and serve:**
+
+```sh
+bun run build           # vite build -> dist/
+bun run start           # bun run server.tsx — serves dist/ statically + /api
+```
+
+> Inside the Shogo runtime the preview manager already runs the build watcher and the API (on `RUNTIME_PORT`, e.g. 3101). Don't start a second dev server there; local `bun run dev:*` is for working outside the pod.
+
+## 2. Database
+
+SQLite file `prisma/dev.db`, URL from `DATABASE_URL` (falls back to `file:./dev.db`). The URL lives in `prisma.config.ts` — **never** in the schema's `datasource`.
+
+```sh
+bun run db:push          # apply schema additively (safe default)
+bun run db:studio        # browse the data
+bun run db:migrate:dev   # create a migration
+bun run db:migrate:deploy
+bun run generate         # regenerate routes/types/hooks/server.tsx from schema
+bun run db:reset         # DESTRUCTIVE: drops and recreates — ask before running
+```
+
+In the Shogo runtime, saving `prisma/schema.prisma` runs `generate` + `db push` automatically.
+
+## 3. Typecheck, lint, test
+
+Be precise about what exists here — most of this repo's quality gates are not wired up yet.
+
+```sh
+bun x tsc --noEmit       # typecheck — the one automated gate today (passes, ~4s)
+```
+
+- **Typecheck** covers `src/**`, `*.config.ts`, `server.tsx`, `custom-routes.ts` (see `tsconfig.json`). `scripts/**` is **not** covered.
+- **Lint: none configured.** There is no ESLint/Biome/Prettier config in this repo. If you add one, wire it to `bun run lint` and document it here — do not claim a linter exists until it does.
+- **Tests: none configured.** No test runner in `devDependencies`, no `*.test.*` / `*.spec.*` files, no `tests/` directory. Until a runner is added, "run the tests" means `bun x tsc --noEmit`.
+- The platform rules above reference `tests/test-helpers.ts` (`withCleanup`, `withTransaction`, `mockFetch`). That file does not exist yet — create it with the first test runner, using those helpers as the convention.
+
+Adding a test runner (recommended, one-time):
+
+```sh
+bun add -d vitest
+# then: "test": "vitest run"  in package.json
+bun run test
+```
+
+## 4. Where things live
+
+| Path | Purpose |
+|---|---|
+| `src/App.tsx` | Root component — the app's main UI. |
+| `src/main.tsx` | Entry point. **Shogo-managed, do not edit** (rewritten at boot; mutations are rejected). |
+| `src/ShogoErrorBoundary.tsx` | Top-level React error boundary; forwards errors to the canvas parent. |
+| `src/components/ui/*` | shadcn/ui primitives. Add with `bun x shadcn@latest add <name>`, don't hand-roll. |
+| `src/components/` | Feature components (create as the app grows — one file per feature). |
+| `src/lib/cn.ts` | `cn()` — clsx + tailwind-merge. |
+| `src/lib/db.ts` | Prisma client singleton (libsql adapter, dev/prod caching). Server-side only. |
+| `src/generated/` | **Generated — do not edit.** Routes, types, hooks interfaces, Prisma client, server functions, domain store. |
+| `src/generated/*.hooks.ts` | The one editable exception: per-model business-logic hooks (`beforeList`, `afterCreate`, …). |
+| `src/index.css` | Tailwind v4 entry + shadcn design tokens (oklch CSS variables). |
+| `custom-routes.ts` | Custom Hono routes mounted under `/api`. Editable; saving fast-restarts the server. |
+| `server.tsx` | Generated Hono server (CORS, `/health`, CRUD mount, tools proxy, static `dist/`). Prefer not to edit; if you must, wrap code in `// SHOGO:CUSTOM-START <label>` … `// SHOGO:CUSTOM-END`. |
+| `prisma/schema.prisma` | Data models. The `SHOGO:CUSTOM` header block is managed — don't add a `url` or change the generator provider. |
+| `prisma.config.ts` | Database URL + schema path. |
+| `scripts/generate.ts` | Entry point behind `bun run generate`. |
+| `shogo.config.json` | Generator config: outputs, API port 3001, `apiBasePath: /api`, static dir `dist/`. |
+| `.cursor/rules/shogo.mdc` | SDK conventions for AI editors (client singleton, voice, auth). |
+| `dist/`, `.shogo/`, `node_modules/`, `prisma/dev.db` | Build/runtime artifacts. **Never commit** — `.gitignore` covers them. |
+
+## 5. Conventions
+
+**Naming**
+
+- Components: `PascalCase.tsx` (`UserTable.tsx`); shadcn primitives stay lowercase (`button.tsx`) to match the CLI.
+- Hooks/helpers: `camelCase.ts`. Generated files: keep generated names.
+- Import via the `@/` alias (`@/components/...`, `@/lib/db`) — it maps to `src/` in both Vite and `tsconfig`. Use relative paths only within the same folder.
+- Models: `PascalCase` singular in `schema.prisma`, `@@map` to snake_case tables; routes are generated as `/api/<plural>` (`User` → `/api/users`).
+
+**Error handling**
+
+- API routes return the real reason, with a meaningful status:
+  ```ts
+  app.get('/thing', async (c) => {
+    if (!ok) return c.json({ error: 'database not reachable' }, 502)
+    return c.json({ thing })
+  })
+  ```
+  Use `400` for bad input, `401`/`412` for auth / not-configured, `502` for upstream failures. Never return a green `200 {}` on failure.
+- Client `fetch`: surface the server's message, never a generic string:
+  ```ts
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) setError(body.error ?? `HTTP ${res.status}`)
+  ```
+- Don't swallow errors in empty `catch {}` blocks. The one intentional swallow in this repo is `server.tsx` skipping the CRUD mount when no routes are generated yet.
+- Don't add a second top-level error boundary — `ShogoErrorBoundary` already reports to the canvas parent.
+- TypeScript is `strict: true`. No `any` in new code; no non-null `!` to dodge a real null case.
+
+**Tests** (convention to adopt with the first test — nothing exists yet)
+
+- Vitest, colocated: `src/lib/foo.test.ts` next to `src/lib/foo.ts`.
+- Backend tests exercise the Hono app in-process (`app.request('/api/...')`), not a live server.
+- Every test cleans up after itself: prefer a transaction that rolls back, otherwise track created ids and delete them in `afterEach`/`finally`. Never leave rows in `prisma/dev.db`.
+- Never call a paid or rate-limited provider from a test — stub `fetch`.
+- Never mutate or depend on seed/demo rows.
+- A bug fix ships with a test that fails without the fix.
+
+**UI**
+
+- shadcn/ui components only — no raw `<input>`, `<select>`, `<table>`, and no `window.alert`/`confirm` (use `<AlertDialog>`).
+- Mobile-first by default: `grid-cols-1 sm:grid-cols-2 lg:grid-cols-3` for card rows, `flex-col md:flex-row` for panes, never a sidebar pinned at ~390px.
+- Conditional classes through `cn()`. Import it from `@/lib/cn` — note `components.json` points shadcn's `utils` alias at `@/lib/utils`, which does not exist in this repo.
+
+**Generated code**
+
+- Never edit `src/generated/**` (except `*.hooks.ts`), `server.tsx`, or `src/main.tsx`.
+- Add custom backend logic in `custom-routes.ts`; add per-model business logic in the model's `*.hooks.ts`.
+
+## 6. Rules
+
+1. **Never commit to `main`.** Branch first: `git switch -c feat/<slug>` or `fix/<slug>`.
+2. **Never push to `main`.** Push the branch and open a PR: `gh pr create --base main --head <branch> --title "..." --body-file <file>`.
+3. **Run the checks before opening a PR.** `bun x tsc --noEmit` must pass (and `bun run test` once a runner exists). Paste the result in the PR description — a green Vite build does not mean the app renders or the endpoint works.
+4. **Verify what you changed.** New or changed API route → `curl -s -w "\nHTTP %{http_code}\n" http://localhost:3001/api/<route>` and check the JSON shape matches what the component reads. UI change → confirm it renders, not just compiles.
+5. **Never commit secrets.** No `.env*`, tokens, keys or credentials in source, and no `*.db`. `.gitignore` covers `.env*`, `*.db` and `.shogo/`.
+6. **Never run destructive commands** (`bun run db:reset`, `--force-reset`, `--accept-data-loss`) against data you don't own, and never rewrite `prisma/schema.prisma` wholesale.
+7. **Keep commits focused.** One logical change per commit, imperative subject line (`add user list endpoint`, not `fixed stuff`).
