@@ -263,21 +263,26 @@ bun run db:reset         # DESTRUCTIVE: drops and recreates — ask before runni
 
 In the Shogo runtime, saving `prisma/schema.prisma` runs `generate` + `db push` automatically.
 
-## 3. Typecheck, lint, test
+## 3. Typecheck, lint, test, guardrails
 
-Be precise about what exists here — most of this repo's quality gates are not wired up yet.
+Be precise about what exists here — the quality gates are `typecheck`, `test` and `check:guardrails`, and CI runs all three.
 
 ```sh
-bun x tsc --noEmit       # typecheck (passes, ~4s)
-bun run test             # unit tests — bun's built-in runner, no extra dependency
-bun run test:watch       # same, in watch mode
+bun run verify                    # typecheck + tests + guardrails, in that order
+bun run typecheck                 # bun x tsc --noEmit
+bun run test                      # unit tests — bun's built-in runner, no extra dependency
+bun run test:watch                # same, in watch mode
+bun run check:guardrails          # the AGENTS.md rules a machine can decide
+bun run check:guardrails -- --base origin/main   # also check the diff (generated surface)
 ```
 
-- **Typecheck** covers `src/**`, `tests/**`, `*.config.ts`, `server.tsx`, `custom-routes.ts` (see `tsconfig.json`). `scripts/**` is **not** covered.
+- **Typecheck** covers `src/**`, `tests/**`, `*.config.ts`, `server.tsx`, `custom-routes.ts` and `scripts/check-guardrails.ts` (see `tsconfig.json`). The rest of `scripts/**` is **not** covered — `scripts/generate.ts` is a vendored SDK entry point and does not typecheck.
+- **Guardrails: `scripts/check-guardrails.ts`** (`bun run check:guardrails`). It turns the §6 rules into a failing exit code: committed secrets and `*.db`/`.shogo/` artifacts (§6.5), the managed Prisma header — no `datasource url`, `provider = "prisma-client"` (§6.6), edits to `src/generated/**` (except `*.hooks.ts`), `server.tsx` or `src/main.tsx` (§5, needs `--base`), a PR whose head branch is `main` (§6.1), plus the client conventions: no absolute `localhost` API URLs, no `window.alert`/`confirm`, no raw `<input>`/`<select>`/`<table>`, no bare `grid-cols-3+` without a responsive sibling, no generic `new Error('Failed to load …')`, no `JSON.parse(result.data)`. `--json` prints machine-readable output. Rules that need judgement (is this the right fix, severity, review) are deliberately **not** in the script.
 - **Lint: none configured.** There is no ESLint/Biome/Prettier config in this repo. If you add one, wire it to `bun run lint` and document it here — do not claim a linter exists until it does.
 - **Tests: `bun test`.** Bun's built-in runner — no `devDependencies` entry, no config file. Test files are `tests/*.test.ts`, importing `{ describe, expect, test }` from `bun:test`.
-  - Current coverage: `tests/cn.test.ts` (`cn()` utility), `tests/health.test.ts` (`/api/health` route).
+  - Current coverage: `tests/cn.test.ts` (`cn()` utility), `tests/health.test.ts` (`/api/health` route), `tests/guardrails.test.ts` (each guardrail rule, plus a self-check that this repo passes its own guardrails).
   - Routes are tested through Hono's `app.request()` rather than a live server — `createHealthRoutes(probe)` takes an injected DB probe so the 503 branch is testable without breaking the database.
+- **CI:** `.github/workflows/ci.yml` runs typecheck, tests and guardrails on every PR and on `main`. A red CI run means one of the §6 rules is broken — fix the code, not the check.
 - `tests/test-helpers.ts` (`withCleanup`, `withTransaction`, `mockFetch`) still does **not** exist — create it with the first test that writes to the database. Until then, keep tests read-only or roll your own `afterEach` teardown.
 
 ## 4. Where things live
@@ -299,6 +304,8 @@ bun run test:watch       # same, in watch mode
 | `prisma/schema.prisma` | Data models. The `SHOGO:CUSTOM` header block is managed — don't add a `url` or change the generator provider. |
 | `prisma.config.ts` | Database URL + schema path. |
 | `scripts/generate.ts` | Entry point behind `bun run generate`. |
+| `scripts/check-guardrails.ts` | Machine-checks the §6 rules — `bun run check:guardrails`. |
+| `.github/workflows/ci.yml` | CI: typecheck + tests + guardrails on every PR and on `main`. |
 | `tests/*.test.ts` | Unit tests, run with `bun test`. Route tests use Hono's `app.request()`. |
 | `shogo.config.json` | Generator config: outputs, API port 3001, `apiBasePath: /api`, static dir `dist/`. |
 | `.cursor/rules/shogo.mdc` | SDK conventions for AI editors (client singleton, voice, auth). |
@@ -356,8 +363,8 @@ bun run test:watch       # same, in watch mode
 
 1. **Never commit to `main`.** Branch first: `git switch -c feat/<slug>` or `fix/<slug>`.
 2. **Never push to `main`.** Push the branch and open a PR: `gh pr create --base main --head <branch> --title "..." --body-file <file>`.
-3. **Run the checks before opening a PR.** `bun x tsc --noEmit` and `bun run test` must both pass. Paste the result in the PR description — a green Vite build does not mean the app renders or the endpoint works.
+3. **Run the checks before opening a PR.** `bun run verify` (`typecheck` + `test` + `check:guardrails`) must pass — it is exactly what CI runs. Paste the output in the PR description — a green Vite build does not mean the app renders or the endpoint works.
 4. **Verify what you changed.** New or changed API route → `curl -s -w "\nHTTP %{http_code}\n" http://localhost:3001/api/<route>` and check the JSON shape matches what the component reads. UI change → confirm it renders, not just compiles.
-5. **Never commit secrets.** No `.env*`, tokens, keys or credentials in source, and no `*.db`. `.gitignore` covers `.env*`, `*.db` and `.shogo/`.
+5. **Never commit secrets.** No `.env*`, tokens, keys or credentials in source, and no `*.db`. `.gitignore` covers `.env*`, `*.db` and `.shogo/`. `bun run check:guardrails` fails on committed secrets, `*.db`, key material and `.shogo/` artifacts — if it fails, remove the file and rotate the credential, do not add an ignore rule for it.
 6. **Never run destructive commands** (`bun run db:reset`, `--force-reset`, `--accept-data-loss`) against data you don't own, and never rewrite `prisma/schema.prisma` wholesale.
 7. **Keep commits focused.** One logical change per commit, imperative subject line (`add user list endpoint`, not `fixed stuff`).

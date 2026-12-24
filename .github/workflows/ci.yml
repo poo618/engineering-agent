@@ -1,0 +1,60 @@
+name: CI
+
+# Enforces the AGENTS.md §6 rules that a machine can decide:
+#   §6.1/6.2  branch policy  — never a PR from main (scripts/check-guardrails.ts)
+#   §6.3      checks         — typecheck + tests must pass (this workflow)
+#   §6.5      no secrets, no *.db, no runtime artifacts (.gitignore + guardrails)
+#   §6.6      Prisma header intact, generated surface untouched (guardrails)
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Typecheck, tests, guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Full history: the generated-code guardrail diffs the branch
+          # against its base.
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Tests
+        run: bun run test
+
+      - name: AGENTS.md guardrails
+        env:
+          # Set by GitHub on pull_request events; the branch rule reads it.
+          GITHUB_HEAD_REF: ${{ github.head_ref }}
+        run: bun run check:guardrails -- --base "origin/${{ github.base_ref || 'main' }}"
